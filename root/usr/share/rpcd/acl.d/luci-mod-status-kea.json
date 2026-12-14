@@ -1,0 +1,10 @@
+{
+	"luci-mod-status-index-kea": {
+		"description": "Grant access to Kea DHCP status display",
+		"read": {
+			"ubus": {
+				"luci.kea": [ "getDHCPLeases" ]
+			}
+		}
+	}
+}

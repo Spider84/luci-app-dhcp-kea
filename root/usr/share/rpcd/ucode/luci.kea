@@ -1,0 +1,281 @@
+#!/usr/bin/ucode
+
+'use strict';
+
+import { access, open, readfile } from 'fs';
+import * as sock from 'socket';
+
+const DEFAULT_CONF = '/etc/kea/kea-dhcp4.conf';
+const DEFAULT_CSV = '/var/lib/kea/kea-leases4.csv';
+const DEFAULT_SOCK = '/var/run/kea/kea4-ctrl-socket';
+
+function load_kea_config() {
+	let info = {
+		lease_file: DEFAULT_CSV,
+		ctrl_socket: DEFAULT_SOCK,
+		subnets: {},
+		reserved_macs: {},
+		reserved_ips: {},
+		reserved_hostnames: {}
+	};
+
+	let raw = readfile(DEFAULT_CONF);
+	if (!raw)
+		return info;
+
+	let cfg;
+	try {
+		cfg = json(raw);
+	} catch (e) {
+		return info;
+	}
+
+	let d4 = cfg?.Dhcp4;
+	if (!d4)
+		return info;
+
+	if (d4['lease-database']?.name)
+		info.lease_file = d4['lease-database'].name;
+
+	if (d4['control-socket']?.['socket-type'] == 'unix' && d4['control-socket']?.['socket-name'])
+		info.ctrl_socket = d4['control-socket']['socket-name'];
+
+	if (type(d4.subnet4) == 'array') {
+		for (let s in d4.subnet4) {
+			if (s.id != null) {
+				info.subnets[sprintf('%d', s.id)] = {
+					subnet: s.subnet || '',
+					interface: s.interface || ''
+				};
+			}
+			if (type(s.reservations) == 'array') {
+				for (let r in s.reservations) {
+					let mac = r['hw-address'] ? lc(r['hw-address']) : null;
+					let ip = r['ip-address'] || null;
+					let host = r.hostname || null;
+					if (mac) {
+						info.reserved_macs[mac] = true;
+						if (host)
+							info.reserved_hostnames[mac] = host;
+					}
+					if (ip) {
+						info.reserved_ips[ip] = true;
+						if (host)
+							info.reserved_hostnames[ip] = host;
+					}
+				}
+			}
+		}
+	}
+
+	return info;
+}
+
+function ip_to_int(ip) {
+	let p = split(ip || '', '.');
+	if (length(p) != 4)
+		return 0;
+	return (+p[0] << 24) + (+p[1] << 16) + (+p[2] << 8) + (+p[3]);
+}
+
+function parse_csv_line(line) {
+	let fields = [];
+	let cur = '';
+	let in_quotes = false;
+	let len = length(line);
+
+	for (let i = 0; i < len; i++) {
+		let ch = substr(line, i, 1);
+		if (ch == '"') {
+			if (in_quotes && i + 1 < len && substr(line, i + 1, 1) == '"') {
+				cur += '"';
+				i++;
+			} else {
+				in_quotes = !in_quotes;
+			}
+		} else if (ch == ',' && !in_quotes) {
+			push(fields, cur);
+			cur = '';
+		} else {
+			cur += ch;
+		}
+	}
+	push(fields, cur);
+	return fields;
+}
+
+function query_control_socket(sock_path) {
+	if (!sock_path || !access(sock_path, 'r'))
+		return null;
+
+	let s = sock.connect({ path: sock_path });
+	if (!s)
+		return null;
+
+	let req = '{"command":"lease4-get-all"}';
+	if (!s.send(req)) {
+		s.close();
+		return null;
+	}
+
+	let buf = '';
+	while (true) {
+		let chunk = s.recv(65536);
+		if (!chunk || length(chunk) == 0)
+			break;
+		buf += chunk;
+		if (length(buf) > 4 * 1024 * 1024)
+			break;
+	}
+	s.close();
+
+	if (!length(buf))
+		return null;
+
+	let resp;
+	try {
+		resp = json(buf);
+	} catch (e) {
+		return null;
+	}
+
+	if (resp?.result != 0 || type(resp?.arguments?.leases) != 'array')
+		return null;
+
+	return resp.arguments.leases;
+}
+
+function load_leases_from_csv(base_path, now) {
+	// Kea Memfile LFC order: .2 (last compacted) -> .1 (in-flight LFC) -> active .csv
+	let files = [ base_path + '.2', base_path + '.1', base_path ];
+	let by_ip = {};
+
+	for (let path in files) {
+		let fd = open(path, 'r');
+		if (!fd)
+			continue;
+
+		let header = null;
+		let line;
+		while ((line = fd.read('line')) != null) {
+			line = trim(line, '\r\n');
+			if (!length(line))
+				continue;
+
+			let cols = parse_csv_line(line);
+			if (!header) {
+				if (cols[0] == 'address') {
+					header = {};
+					for (let i = 0; i < length(cols); i++)
+						header[cols[i]] = i;
+					continue;
+				}
+				header = {
+					address: 0, hwaddr: 1, client_id: 2, valid_lifetime: 3,
+					expire: 4, subnet_id: 5, fqdn_fwd: 6, fqdn_rev: 7,
+					hostname: 8, state: 9, user_context: 10, pool_id: 11
+				};
+			}
+
+			let addr = cols[header.address];
+			if (!addr)
+				continue;
+
+			by_ip[addr] = {
+				address: addr,
+				hwaddr: cols[header.hwaddr] || '',
+				client_id: cols[header.client_id] || '',
+				valid_lifetime: +(cols[header.valid_lifetime] || 0),
+				expire: +(cols[header.expire] || 0),
+				subnet_id: +(cols[header.subnet_id] || 0),
+				hostname: cols[header.hostname] || '',
+				state: +(cols[header.state] || 0)
+			};
+		}
+		fd.close();
+	}
+
+	let active = [];
+	for (let addr, rec in by_ip) {
+		if (rec.state != 0)
+			continue;
+		if (rec.valid_lifetime <= 0)
+			continue;
+		let rem = rec.expire - now;
+		if (rem <= 0)
+			continue;
+		push(active, {
+			ipaddr: rec.address,
+			macaddr: lc(rec.hwaddr),
+			client_id: rec.client_id,
+			subnet_id: rec.subnet_id,
+			hostname: rec.hostname,
+			expires: rem
+		});
+	}
+
+	return active;
+}
+
+function enrich_and_sort(leases, cfg) {
+	for (let l in leases) {
+		let sinfo = cfg.subnets[sprintf('%d', l.subnet_id || 0)];
+		l.interface = sinfo?.interface || '';
+		l.subnet = sinfo?.subnet || '';
+		l.static = !!(
+			(l.macaddr && cfg.reserved_macs[l.macaddr]) ||
+			(l.ipaddr && cfg.reserved_ips[l.ipaddr])
+		);
+		if (!l.hostname) {
+			l.hostname = cfg.reserved_hostnames[l.macaddr] ||
+			             cfg.reserved_hostnames[l.ipaddr] || '';
+		}
+	}
+
+	sort(leases, (a, b) => ip_to_int(a.ipaddr) - ip_to_int(b.ipaddr));
+	return leases;
+}
+
+const methods = {
+	getDHCPLeases: {
+		call: function() {
+			let now = time();
+			let cfg = load_kea_config();
+			let source = 'socket';
+			let leases = [];
+
+			let sock_leases = query_control_socket(cfg.ctrl_socket);
+			if (sock_leases != null) {
+				for (let rec in sock_leases) {
+					if ((rec.state || 0) != 0)
+						continue;
+					let cltt = +(rec.cltt || 0);
+					let valid = +(rec['valid-lft'] || 0);
+					if (valid <= 0)
+						continue;
+					let rem = (cltt + valid) - now;
+					if (rem <= 0)
+						continue;
+					push(leases, {
+						ipaddr: rec['ip-address'] || '',
+						macaddr: lc(rec['hw-address'] || ''),
+						client_id: rec['client-id'] || '',
+						subnet_id: +(rec['subnet-id'] || 0),
+						hostname: rec.hostname || '',
+						expires: rem
+					});
+				}
+			} else {
+				source = 'csv';
+				leases = load_leases_from_csv(cfg.lease_file, now);
+			}
+
+			return {
+				source: source,
+				dhcp_leases: enrich_and_sort(leases, cfg)
+			};
+		}
+	}
+};
+
+return { 'luci.kea': methods };
