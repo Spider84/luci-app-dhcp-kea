@@ -1,9 +1,25 @@
 {
 	"luci-mod-status-index-kea": {
-		"description": "Grant access to Kea DHCP status display",
+		"description": "Grant read access to Kea DHCP status display",
 		"read": {
 			"ubus": {
 				"luci.kea": [ "getDHCPLeases" ]
+			}
+		}
+	},
+
+	"luci-mod-network-kea": {
+		"description": "Grant access to Kea DHCP static reservations management",
+		"read": {
+			"ubus": {
+				"luci.kea": [ "getDHCPLeases", "getReservations" ],
+				"luci-rpc": [ "getDHCPLeases", "getHostHints" ],
+				"fingerprint": [ "fingerprint" ]
+			}
+		},
+		"write": {
+			"ubus": {
+				"luci.kea": [ "addReservation", "updateReservation", "deleteReservation" ]
 			}
 		}
 	}

@@ -1,13 +1,13 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-mod-status-kea
-PKG_VERSION:=1.0.0
+PKG_VERSION:=1.1.0
 PKG_RELEASE:=1
 PKG_LICENSE:=Apache-2.0
 PKG_MAINTAINER:=Spider <spider@spider.vc>
 
 LUCI_TITLE:=LuCI Status DHCP Leases block for ISC Kea
-LUCI_DEPENDS:=+luci-mod-status +kea-dhcp4
+LUCI_DEPENDS:=+luci-mod-status +luci-mod-network +kea-dhcp4
 LUCI_PKGARCH:=all
 
 # Note: OpenWrt's package-pack.mk does not yet expose apk's `replaces` field

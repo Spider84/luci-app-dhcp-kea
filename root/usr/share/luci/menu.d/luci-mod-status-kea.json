@@ -1,0 +1,14 @@
+{
+	"admin/network/dhcp": {
+		"title": "DHCP (Kea)",
+		"order": 40,
+		"action": {
+			"type": "view",
+			"path": "network/dhcp"
+		},
+		"depends": {
+			"acl": [ "luci-mod-network-kea" ],
+			"fs": { "/usr/sbin/kea-dhcp4": "executable" }
+		}
+	}
+}

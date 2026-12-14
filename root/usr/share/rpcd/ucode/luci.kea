@@ -2,12 +2,24 @@
 
 'use strict';
 
-import { access, open, readfile } from 'fs';
+import { access, chmod, open, popen, readfile, rename, stat, unlink, writefile } from 'fs';
 import * as sock from 'socket';
 
 const DEFAULT_CONF = '/etc/kea/kea-dhcp4.conf';
+const BACKUP_CONF = '/etc/kea/kea-dhcp4.conf.luci.bak';
 const DEFAULT_CSV = '/var/lib/kea/kea-leases4.csv';
 const DEFAULT_SOCK = '/var/run/kea/kea4-ctrl-socket';
+
+function load_raw_config() {
+	let raw = readfile(DEFAULT_CONF);
+	if (!raw)
+		return null;
+	try {
+		return json(raw);
+	} catch (e) {
+		return null;
+	}
+}
 
 function load_kea_config() {
 	let info = {
@@ -19,17 +31,7 @@ function load_kea_config() {
 		reserved_hostnames: {}
 	};
 
-	let raw = readfile(DEFAULT_CONF);
-	if (!raw)
-		return info;
-
-	let cfg;
-	try {
-		cfg = json(raw);
-	} catch (e) {
-		return info;
-	}
-
+	let cfg = load_raw_config();
 	let d4 = cfg?.Dhcp4;
 	if (!d4)
 		return info;
@@ -74,8 +76,39 @@ function load_kea_config() {
 function ip_to_int(ip) {
 	let p = split(ip || '', '.');
 	if (length(p) != 4)
-		return 0;
-	return (+p[0] << 24) + (+p[1] << 16) + (+p[2] << 8) + (+p[3]);
+		return -1;
+	let out = 0;
+	for (let i = 0; i < 4; i++) {
+		if (!match(p[i], /^[0-9]+$/))
+			return -1;
+		let n = +p[i];
+		if (n < 0 || n > 255)
+			return -1;
+		out = out * 256 + n;
+	}
+	return out;
+}
+
+function ip_in_cidr(ip, cidr) {
+	let parts = split(cidr || '', '/');
+	if (length(parts) != 2)
+		return false;
+	let ip_n = ip_to_int(ip);
+	let net_n = ip_to_int(parts[0]);
+	let prefix = +parts[1];
+	if (ip_n < 0 || net_n < 0 || prefix < 0 || prefix > 32)
+		return false;
+	let shift = 32 - prefix;
+	let div = (shift >= 32) ? 4294967296 : (1 << shift);
+	return int(ip_n / div) == int(net_n / div);
+}
+
+function is_valid_mac(mac) {
+	return !!match(mac || '', /^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/);
+}
+
+function is_valid_ipv4(ip) {
+	return ip_to_int(ip) >= 0;
 }
 
 function parse_csv_line(line) {
@@ -104,7 +137,7 @@ function parse_csv_line(line) {
 	return fields;
 }
 
-function query_control_socket(sock_path) {
+function send_kea_command(sock_path, payload) {
 	if (!sock_path || !access(sock_path, 'r'))
 		return null;
 
@@ -112,8 +145,7 @@ function query_control_socket(sock_path) {
 	if (!s)
 		return null;
 
-	let req = '{"command":"lease4-get-all"}';
-	if (!s.send(req)) {
+	if (!s.send(sprintf('%J', payload))) {
 		s.close();
 		return null;
 	}
@@ -132,21 +164,21 @@ function query_control_socket(sock_path) {
 	if (!length(buf))
 		return null;
 
-	let resp;
 	try {
-		resp = json(buf);
+		return json(buf);
 	} catch (e) {
 		return null;
 	}
+}
 
+function query_control_socket(sock_path) {
+	let resp = send_kea_command(sock_path, { command: 'lease4-get-all' });
 	if (resp?.result != 0 || type(resp?.arguments?.leases) != 'array')
 		return null;
-
 	return resp.arguments.leases;
 }
 
 function load_leases_from_csv(base_path, now) {
-	// Kea Memfile LFC order: .2 (last compacted) -> .1 (in-flight LFC) -> active .csv
 	let files = [ base_path + '.2', base_path + '.1', base_path ];
 	let by_ip = {};
 
@@ -236,6 +268,102 @@ function enrich_and_sort(leases, cfg) {
 	return leases;
 }
 
+function find_subnet(cfg, subnet_id, ip_address) {
+	let subnets = cfg?.Dhcp4?.subnet4;
+	if (type(subnets) != 'array')
+		return null;
+
+	if (subnet_id != null && +subnet_id > 0) {
+		for (let s in subnets) {
+			if (+s.id == +subnet_id)
+				return s;
+		}
+	}
+
+	if (ip_address) {
+		for (let s in subnets) {
+			if (ip_in_cidr(ip_address, s.subnet))
+				return s;
+		}
+	}
+
+	return null;
+}
+
+function validate_and_apply_config(cfg) {
+	let st = stat(DEFAULT_CONF);
+	let mode = st ? (st.mode & 0o777) : 0o640;
+	let tmp_path = sprintf('/etc/kea/.kea-dhcp4.conf.tmp.%d', time());
+	let formatted = sprintf('%.2J\n', cfg);
+
+	if (!writefile(tmp_path, formatted)) {
+		return { ok: false, error: 'Failed to write temporary config file' };
+	}
+	chmod(tmp_path, mode);
+
+	let fd = popen(sprintf('kea-dhcp4 -t %s 2>&1', tmp_path), 'r');
+	let out = fd ? fd.read('all') : '';
+	let rc = fd ? fd.close() : -1;
+
+	if (rc != 0) {
+		unlink(tmp_path);
+		let err_lines = filter(split(out || '', '\n'), l => match(l, /ERROR|FATAL|failed|syntax/i));
+		let msg = length(err_lines) ? join('\n', err_lines) : trim(out || 'kea-dhcp4 -t validation failed');
+		return { ok: false, error: msg };
+	}
+
+	let orig_raw = readfile(DEFAULT_CONF);
+	if (orig_raw) {
+		writefile(BACKUP_CONF, orig_raw);
+		chmod(BACKUP_CONF, mode);
+	}
+
+	if (!rename(tmp_path, DEFAULT_CONF)) {
+		unlink(tmp_path);
+		return { ok: false, error: 'Failed to replace /etc/kea/kea-dhcp4.conf' };
+	}
+
+	let ctrl_sock = cfg?.Dhcp4?.['control-socket']?.['socket-name'] || DEFAULT_SOCK;
+	let resp = send_kea_command(ctrl_sock, { command: 'config-reload' });
+	if (resp?.result == 0) {
+		return { ok: true, reloaded: true, method: 'socket' };
+	}
+
+	let rfd = popen('/etc/init.d/kea-dhcp4 reload 2>&1 || /etc/init.d/kea-dhcp4 restart 2>&1', 'r');
+	let rout = rfd ? rfd.read('all') : '';
+	let rrc = rfd ? rfd.close() : -1;
+	if (rrc == 0) {
+		return { ok: true, reloaded: true, method: 'init' };
+	}
+
+	return {
+		ok: false,
+		error: 'Config saved, but Kea reload failed: ' + trim(resp?.text || rout || 'unknown error')
+	};
+}
+
+function set_optional_field(obj, key, val) {
+	let v = trim(val || '');
+	if (length(v))
+		obj[key] = v;
+	else
+		delete obj[key];
+}
+
+function has_conflict(subnet, mac, ip, skip_entry) {
+	if (type(subnet.reservations) != 'array')
+		return null;
+	for (let r in subnet.reservations) {
+		if (r == skip_entry)
+			continue;
+		if (mac && r['hw-address'] && lc(r['hw-address']) == mac)
+			return sprintf('MAC %s is already reserved in subnet %s', mac, subnet.subnet);
+		if (ip && r['ip-address'] && r['ip-address'] == ip)
+			return sprintf('IP %s is already reserved in subnet %s', ip, subnet.subnet);
+	}
+	return null;
+}
+
 const methods = {
 	getDHCPLeases: {
 		call: function() {
@@ -274,6 +402,201 @@ const methods = {
 				source: source,
 				dhcp_leases: enrich_and_sort(leases, cfg)
 			};
+		}
+	},
+
+	getReservations: {
+		call: function() {
+			let cfg = load_raw_config();
+			let d4 = cfg?.Dhcp4;
+			if (!d4 || type(d4.subnet4) != 'array')
+				return { subnets: [], reservations: [] };
+
+			let subnets = [];
+			let reservations = [];
+
+			for (let s in d4.subnet4) {
+				let sid = +(s.id || 0);
+				push(subnets, {
+					id: sid,
+					subnet: s.subnet || '',
+					interface: s.interface || ''
+				});
+
+				if (type(s.reservations) == 'array') {
+					for (let r in s.reservations) {
+						push(reservations, {
+							subnet_id: sid,
+							interface: s.interface || '',
+							subnet: s.subnet || '',
+							hostname: r.hostname || '',
+							hw_address: r['hw-address'] ? lc(r['hw-address']) : '',
+							ip_address: r['ip-address'] || '',
+							next_server: r['next-server'] || '',
+							boot_file_name: r['boot-file-name'] || '',
+							option_count: (type(r['option-data']) == 'array') ? length(r['option-data']) : 0
+						});
+					}
+				}
+			}
+
+			sort(reservations, (a, b) => ip_to_int(a.ip_address) - ip_to_int(b.ip_address));
+			return {
+				subnets: subnets,
+				reservations: reservations
+			};
+		}
+	},
+
+	addReservation: {
+		args: {
+			subnet_id: 0,
+			hw_address: '',
+			ip_address: '',
+			hostname: '',
+			next_server: '',
+			boot_file_name: ''
+		},
+		call: function(req) {
+			let mac = lc(trim(req.args.hw_address || ''));
+			let ip = trim(req.args.ip_address || '');
+			if (!is_valid_mac(mac))
+				return { ok: false, error: 'Invalid MAC address format (expected aa:bb:cc:dd:ee:ff)' };
+			if (!is_valid_ipv4(ip))
+				return { ok: false, error: 'Invalid IPv4 address' };
+
+			let cfg = load_raw_config();
+			if (!cfg)
+				return { ok: false, error: 'Failed to read /etc/kea/kea-dhcp4.conf' };
+
+			let subnet = find_subnet(cfg, req.args.subnet_id, ip);
+			if (!subnet)
+				return { ok: false, error: 'No matching Kea subnet found for IP ' + ip };
+			if (!ip_in_cidr(ip, subnet.subnet))
+				return { ok: false, error: sprintf('IP %s is outside subnet %s', ip, subnet.subnet) };
+
+			let conflict = has_conflict(subnet, mac, ip, null);
+			if (conflict)
+				return { ok: false, error: conflict };
+
+			if (type(subnet.reservations) != 'array')
+				subnet.reservations = [];
+
+			let entry = {
+				'hw-address': mac,
+				'ip-address': ip
+			};
+			set_optional_field(entry, 'hostname', req.args.hostname);
+			set_optional_field(entry, 'next-server', req.args.next_server);
+			set_optional_field(entry, 'boot-file-name', req.args.boot_file_name);
+
+			push(subnet.reservations, entry);
+			return validate_and_apply_config(cfg);
+		}
+	},
+
+	updateReservation: {
+		args: {
+			orig_subnet_id: 0,
+			orig_hw_address: '',
+			orig_ip_address: '',
+			subnet_id: 0,
+			hw_address: '',
+			ip_address: '',
+			hostname: '',
+			next_server: '',
+			boot_file_name: ''
+		},
+		call: function(req) {
+			let orig_mac = lc(trim(req.args.orig_hw_address || ''));
+			let orig_ip = trim(req.args.orig_ip_address || '');
+			let mac = lc(trim(req.args.hw_address || ''));
+			let ip = trim(req.args.ip_address || '');
+
+			if (!is_valid_mac(mac))
+				return { ok: false, error: 'Invalid MAC address format (expected aa:bb:cc:dd:ee:ff)' };
+			if (!is_valid_ipv4(ip))
+				return { ok: false, error: 'Invalid IPv4 address' };
+
+			let cfg = load_raw_config();
+			if (!cfg)
+				return { ok: false, error: 'Failed to read /etc/kea/kea-dhcp4.conf' };
+
+			let orig_subnet = find_subnet(cfg, req.args.orig_subnet_id, orig_ip);
+			if (!orig_subnet || type(orig_subnet.reservations) != 'array')
+				return { ok: false, error: 'Original subnet or reservation not found' };
+
+			let found_idx = -1;
+			for (let i = 0; i < length(orig_subnet.reservations); i++) {
+				let r = orig_subnet.reservations[i];
+				if (lc(r['hw-address'] || '') == orig_mac && (r['ip-address'] || '') == orig_ip) {
+					found_idx = i;
+					break;
+				}
+			}
+			if (found_idx < 0)
+				return { ok: false, error: 'Reservation not found (it may have been modified)' };
+
+			let target_subnet = find_subnet(cfg, req.args.subnet_id, ip);
+			if (!target_subnet)
+				return { ok: false, error: 'No matching target subnet found for IP ' + ip };
+			if (!ip_in_cidr(ip, target_subnet.subnet))
+				return { ok: false, error: sprintf('IP %s is outside subnet %s', ip, target_subnet.subnet) };
+
+			let entry = orig_subnet.reservations[found_idx];
+			let conflict = has_conflict(target_subnet, mac, ip, entry);
+			if (conflict)
+				return { ok: false, error: conflict };
+
+			// Preserve all extra fields (option-data, user-context, client-classes, etc.)
+			entry['hw-address'] = mac;
+			entry['ip-address'] = ip;
+			set_optional_field(entry, 'hostname', req.args.hostname);
+			set_optional_field(entry, 'next-server', req.args.next_server);
+			set_optional_field(entry, 'boot-file-name', req.args.boot_file_name);
+
+			if (target_subnet != orig_subnet) {
+				splice(orig_subnet.reservations, found_idx, 1);
+				if (type(target_subnet.reservations) != 'array')
+					target_subnet.reservations = [];
+				push(target_subnet.reservations, entry);
+			}
+
+			return validate_and_apply_config(cfg);
+		}
+	},
+
+	deleteReservation: {
+		args: {
+			subnet_id: 0,
+			hw_address: '',
+			ip_address: ''
+		},
+		call: function(req) {
+			let mac = lc(trim(req.args.hw_address || ''));
+			let ip = trim(req.args.ip_address || '');
+
+			let cfg = load_raw_config();
+			if (!cfg)
+				return { ok: false, error: 'Failed to read /etc/kea/kea-dhcp4.conf' };
+
+			let subnet = find_subnet(cfg, req.args.subnet_id, ip);
+			if (!subnet || type(subnet.reservations) != 'array')
+				return { ok: false, error: 'Subnet or reservation not found' };
+
+			let found_idx = -1;
+			for (let i = 0; i < length(subnet.reservations); i++) {
+				let r = subnet.reservations[i];
+				if (lc(r['hw-address'] || '') == mac && (r['ip-address'] || '') == ip) {
+					found_idx = i;
+					break;
+				}
+			}
+			if (found_idx < 0)
+				return { ok: false, error: 'Reservation not found' };
+
+			splice(subnet.reservations, found_idx, 1);
+			return validate_and_apply_config(cfg);
 		}
 	}
 };

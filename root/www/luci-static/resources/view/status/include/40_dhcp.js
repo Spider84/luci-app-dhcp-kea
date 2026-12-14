@@ -2,10 +2,18 @@
 'require baseclass';
 'require rpc';
 'require network';
+'require ui';
 
 const callKeaDHCPLeases = rpc.declare({
 	object: 'luci.kea',
 	method: 'getDHCPLeases',
+	expect: { '': {} }
+});
+
+const callKeaAddReservation = rpc.declare({
+	object: 'luci.kea',
+	method: 'addReservation',
+	params: [ 'subnet_id', 'hw_address', 'ip_address', 'hostname', 'next_server', 'boot_file_name' ],
 	expect: { '': {} }
 });
 
@@ -32,6 +40,37 @@ return baseclass.extend({
 		]);
 	},
 
+	handleReserveIP(lease, ev) {
+		const btn = ev.currentTarget;
+		btn.classList.add('spinning');
+		btn.disabled = true;
+		btn.blur();
+
+		const hostname = (lease.hostname || '').split('.')[0];
+
+		return callKeaAddReservation(
+			lease.subnet_id || 0,
+			lease.macaddr || '',
+			lease.ipaddr || '',
+			hostname,
+			'',
+			''
+		).then(function(res) {
+			btn.classList.remove('spinning');
+			if (res && res.ok) {
+				btn.textContent = _('Reserved');
+				ui.addNotification(null, E('p', _('Static lease added for %s (%s) and Kea reloaded.').format(lease.ipaddr, lease.macaddr)), 'info');
+			} else {
+				btn.disabled = false;
+				ui.addNotification(null, E('p', _('Failed to reserve IP: %s').format(res?.error || _('Unknown error'))), 'error');
+			}
+		}).catch(function(err) {
+			btn.classList.remove('spinning');
+			btn.disabled = false;
+			ui.addNotification(null, E('p', _('RPC error: %s').format(err.message || err)), 'error');
+		});
+	},
+
 	render([kea_leases, luci_leases, host_hints, ufp_list]) {
 		const leases = Array.isArray(kea_leases?.dhcp_leases) ? kea_leases.dhcp_leases : [];
 		const leases6 = Array.isArray(luci_leases?.dhcp6_leases) ? luci_leases.dhcp6_leases : [];
@@ -40,6 +79,7 @@ return baseclass.extend({
 			return E('em', _('No active leases found'));
 
 		const machints = host_hints.getMACHints(false);
+		const isReadonlyView = !L.hasViewPermission();
 
 		const table = E('table', { 'id': 'status_leases', 'class': 'table leases' }, [
 			E('tr', { 'class': 'tr table-titles' }, [
@@ -48,11 +88,12 @@ return baseclass.extend({
 				E('th', { 'class': 'th' }, _('IPv4 address')),
 				E('th', { 'class': 'th' }, _('MAC address')),
 				E('th', { 'class': 'th' }, _('Type')),
-				E('th', { 'class': 'th' }, _('Remaining time'))
+				E('th', { 'class': 'th' }, _('Remaining time')),
+				isReadonlyView ? E([]) : E('th', { 'class': 'th cbi-section-actions' }, _('Static Lease'))
 			])
 		]);
 
-		cbi_update_table(table, leases.map(function(lease) {
+		cbi_update_table(table, leases.map(L.bind(function(lease) {
 			let exp;
 			if (lease.expires === false)
 				exp = E('em', _('unlimited'));
@@ -74,7 +115,7 @@ return baseclass.extend({
 			const vendor = (ufp_list && mac) ? (ufp_list[mac]?.vendor ?? null) : null;
 			const iface = lease.interface || (lease.subnet ? lease.subnet : '-');
 
-			return [
+			const columns = [
 				'%h'.format(iface),
 				'%h'.format(host || '-'),
 				lease.ipaddr || '-',
@@ -82,7 +123,18 @@ return baseclass.extend({
 				lease.static ? _('Static') : _('Dynamic'),
 				exp
 			];
-		}), E('em', _('No active leases found')));
+
+			if (!isReadonlyView) {
+				columns.push(E('button', {
+					'class': 'cbi-button cbi-button-apply',
+					'click': L.bind(this.handleReserveIP, this, lease),
+					'data-tooltip': _('Reserve this IP address in Kea'),
+					'disabled': lease.static || !mac || !lease.ipaddr
+				}, [ lease.static ? _('Static') : _('Reserve IP') ]));
+			}
+
+			return columns;
+		}, this)), E('em', _('No active leases found')));
 
 		const nodes = [
 			E('h3', _('Active DHCPv4 Leases (Kea)')),
