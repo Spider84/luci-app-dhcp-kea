@@ -43,6 +43,7 @@ MKPKG_ARGS=(
 	--info "depends:luci-mod-status luci-mod-network kea-dhcp4 !dnsmasq"
 	--info "replaces:luci-mod-status luci-mod-network"
 	--script "post-install:$SCRIPT_DIR/scripts/post-install"
+	--script "post-upgrade:$SCRIPT_DIR/scripts/post-install"
 	--script "post-deinstall:$SCRIPT_DIR/scripts/post-deinstall"
 	--files "$STAGE_DIR"
 	--output "$OUT_APK"
