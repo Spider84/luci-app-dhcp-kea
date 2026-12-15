@@ -84,16 +84,24 @@ const callLuciDHCPLeases = rpc.declare({
 
 const OPT82_PROFILES = {
 	dlink: { label: 'D-Link (Circuit ID 5:1, Remote ID 2:6)', cid_offset: 5, cid_len: 1, rid_offset: 2, rid_len: 6 },
-	topaz: { label: 'Topaz (Circuit ID 3:1, Remote ID 0:6)', cid_offset: 3, cid_len: 1, rid_offset: 0, rid_len: 6 },
+	topaz: { label: 'Topaz/Angtel (Circuit ID suffix -1:1, Remote ID 0:6)', cid_offset: -1, cid_len: 1, rid_offset: 0, rid_len: 6 },
 	custom: { label: 'Custom Option 82 offsets', cid_offset: 5, cid_len: 1, rid_offset: 2, rid_len: 6 }
 };
+
+function formatClientId(cid) {
+	const bytes = String(cid || '').split(':').map(function(h) { return parseInt(h, 16); });
+	if (!bytes.length || bytes.some(function(b) { return isNaN(b); }))
+		return String(cid || '');
+	const text = String.fromCharCode.apply(null, bytes);
+	return /^[ -~]+$/.test(text) ? text : String(cid || '');
+}
 
 function detectProfile(b) {
 	if (!b)
 		return 'dlink';
 	if (b.cid_offset === 5 && b.cid_len === 1 && b.rid_offset === 2 && b.rid_len === 6)
 		return 'dlink';
-	if (b.cid_offset === 3 && b.cid_len === 1 && b.rid_offset === 0 && b.rid_len === 6)
+	if (b.cid_offset === -1 && b.cid_len === 1 && b.rid_offset === 0 && b.rid_len === 6)
 		return 'topaz';
 	return 'custom';
 }
@@ -353,7 +361,7 @@ return view.extend({
 		});
 
 		const cidOffInput = E('input', {
-			'type': 'number', 'min': '0', 'class': 'cbi-input-text', 'style': 'width: 6em',
+			'type': 'number', 'min': '-16', 'class': 'cbi-input-text', 'style': 'width: 6em',
 			'value': String(existing?.cid_offset ?? OPT82_PROFILES[initProfile].cid_offset)
 		});
 		const cidLenInput = E('input', {
@@ -546,7 +554,7 @@ return view.extend({
 			if (this.filterSubnet !== 'all' && String(r.subnet_id) !== this.filterSubnet)
 				return false;
 			if (q) {
-				const hay = [ r.hostname, r.ip_address, r.hw_address, r.interface, r.subnet, r.boot_file_name ].join(' ').toLowerCase();
+				const hay = [ r.hostname, r.ip_address, r.hw_address, r.client_id, r.interface, r.subnet, r.boot_file_name ].join(' ').toLowerCase();
 				if (hay.indexOf(q) === -1)
 					return false;
 			}
@@ -566,22 +574,26 @@ return view.extend({
 				'%h'.format(r.interface || r.subnet || '-'),
 				'%h'.format(r.hostname || '-'),
 				r.ip_address || '-',
-				r.hw_address || '-',
+				r.hw_address || (r.client_id ? 'cid:' + formatClientId(r.client_id) : '-'),
 				extras.length ? '%h'.format(extras.join(', ')) : '-'
 			];
 
 			if (!this.isReadonly) {
-				cols.push(E('div', { 'style': 'white-space: nowrap' }, [
-					E('button', {
-						'class': 'cbi-button cbi-button-edit',
-						'click': L.bind(this.openReservationModal, this, r)
-					}, [ _('Edit') ]),
-					' ',
-					E('button', {
-						'class': 'cbi-button cbi-button-remove',
-						'click': L.bind(this.confirmDeleteReservation, this, r)
-					}, [ _('Delete') ])
-				]));
+				if (r.hw_address) {
+					cols.push(E('div', { 'style': 'white-space: nowrap' }, [
+						E('button', {
+							'class': 'cbi-button cbi-button-edit',
+							'click': L.bind(this.openReservationModal, this, r)
+						}, [ _('Edit') ]),
+						' ',
+						E('button', {
+							'class': 'cbi-button cbi-button-remove',
+							'click': L.bind(this.confirmDeleteReservation, this, r)
+						}, [ _('Delete') ])
+					]));
+				} else {
+					cols.push(E('em', { 'title': _('Client-ID reservations are shown read-only') }, _('read-only')));
+				}
 			}
 
 			return cols;

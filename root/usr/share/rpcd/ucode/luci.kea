@@ -114,8 +114,8 @@ function parse_pool_range(pool_str) {
 
 function parse_opt82_test(test_str) {
 	let s = test_str || '';
-	let cid = match(s, /substring\(\s*option\[82\]\.option\[1\]\.hex\s*,\s*([0-9]+)\s*,\s*([0-9]+)\s*\)\s*==\s*0x([0-9a-fA-F]+)/);
-	let rid = match(s, /substring\(\s*option\[82\]\.option\[2\]\.hex\s*,\s*([0-9]+)\s*,\s*([0-9]+)\s*\)\s*==\s*0x([0-9a-fA-F]+)/);
+	let cid = match(s, /substring\(\s*option\[82\]\.option\[1\]\.hex\s*,\s*(-?[0-9]+)\s*,\s*([0-9]+)\s*\)\s*==\s*0x([0-9a-fA-F]+)/);
+	let rid = match(s, /substring\(\s*option\[82\]\.option\[2\]\.hex\s*,\s*(-?[0-9]+)\s*,\s*([0-9]+)\s*\)\s*==\s*0x([0-9a-fA-F]+)/);
 	if (!cid || !rid)
 		return null;
 	return {
@@ -623,6 +623,7 @@ const methods = {
 							subnet: s.subnet || '',
 							hostname: r.hostname || '',
 							hw_address: r['hw-address'] ? lc(r['hw-address']) : '',
+							client_id: r['client-id'] || '',
 							ip_address: r['ip-address'] || '',
 							next_server: r['next-server'] || '',
 							boot_file_name: r['boot-file-name'] || '',
