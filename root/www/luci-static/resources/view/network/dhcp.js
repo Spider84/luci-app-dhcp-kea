@@ -615,17 +615,21 @@ return view.extend({
 			];
 
 			if (!this.isReadonly) {
-				cols.push(E('div', { 'style': 'white-space: nowrap' }, [
-					E('button', {
-						'class': 'cbi-button cbi-button-edit',
-						'click': L.bind(this.openPortBindingModal, this, b)
-					}, [ _('Edit') ]),
-					' ',
-					E('button', {
-						'class': 'cbi-button cbi-button-remove',
-						'click': L.bind(this.confirmDeletePortBinding, this, b)
-					}, [ _('Delete') ])
-				]));
+				if (!b.read_only) {
+					cols.push(E('div', { 'style': 'white-space: nowrap' }, [
+						E('button', {
+							'class': 'cbi-button cbi-button-edit',
+							'click': L.bind(this.openPortBindingModal, this, b)
+						}, [ _('Edit') ]),
+						' ',
+						E('button', {
+							'class': 'cbi-button cbi-button-remove',
+							'click': L.bind(this.confirmDeletePortBinding, this, b)
+						}, [ _('Delete') ])
+					]));
+				} else {
+					cols.push(E('em', { 'title': _('This pool has additional Kea classes or options and is shown read-only') }, _('read-only')));
+				}
 			}
 
 			return cols;

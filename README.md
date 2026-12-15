@@ -21,4 +21,4 @@ Declares `replaces: luci-mod-status luci-mod-network` and conflicts with `dnsmas
 ./build-apk.sh
 ```
 
-Output: `dist/luci-mod-status-kea-1.1.0-r1.apk`
+Output: `dist/luci-mod-status-kea-1.2.2-r1.apk`

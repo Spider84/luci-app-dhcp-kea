@@ -546,6 +546,17 @@ function remove_port_pool(subnet, class_name, ip_str) {
 	return removed;
 }
 
+function pool_is_simple_port_pool(p, class_name) {
+	let classes = pool_get_classes(p);
+	if (length(classes) != 1 || classes[0] != class_name)
+		return false;
+	for (let k, v in p) {
+		if (k != 'pool' && k != 'client-class' && k != 'client-classes')
+			return false;
+	}
+	return true;
+}
+
 function class_used_by_any_pool(cfg, class_name) {
 	for (let s in (cfg?.Dhcp4?.subnet4 || [])) {
 		for (let p in (s.pools || [])) {
@@ -841,7 +852,8 @@ const methods = {
 							cid_len: info.cid_len,
 							rid_offset: info.rid_offset,
 							rid_len: info.rid_len,
-							test: info.test
+							test: info.test,
+							read_only: !pool_is_simple_port_pool(p, cname)
 						});
 						if (!seen_sw[info.switch_mac]) {
 							seen_sw[info.switch_mac] = true;
