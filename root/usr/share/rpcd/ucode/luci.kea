@@ -21,6 +21,124 @@ function load_raw_config() {
 	}
 }
 
+function ip_to_int(ip) {
+	let p = split(ip || '', '.');
+	if (length(p) != 4)
+		return -1;
+	let out = 0;
+	for (let i = 0; i < 4; i++) {
+		if (!match(p[i], /^[0-9]+$/))
+			return -1;
+		let n = +p[i];
+		if (n < 0 || n > 255)
+			return -1;
+		out = out * 256 + n;
+	}
+	return out;
+}
+
+function int_to_ip(n) {
+	return sprintf('%d.%d.%d.%d',
+		int(n / 16777216) % 256,
+		int(n / 65536) % 256,
+		int(n / 256) % 256,
+		n % 256
+	);
+}
+
+function ip_in_cidr(ip, cidr) {
+	let parts = split(cidr || '', '/');
+	if (length(parts) != 2)
+		return false;
+	let ip_n = ip_to_int(ip);
+	let net_n = ip_to_int(parts[0]);
+	let prefix = +parts[1];
+	if (ip_n < 0 || net_n < 0 || prefix < 0 || prefix > 32)
+		return false;
+	let shift = 32 - prefix;
+	let div = (shift >= 32) ? 4294967296 : (1 << shift);
+	return int(ip_n / div) == int(net_n / div);
+}
+
+function is_valid_mac(mac) {
+	return !!match(mac || '', /^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/);
+}
+
+function is_valid_ipv4(ip) {
+	return ip_to_int(ip) >= 0;
+}
+
+function mac_to_hex(mac) {
+	return lc(replace(mac || '', ':', ''));
+}
+
+function hex_to_mac(h) {
+	let s = lc(replace(h || '', /^0x/, ''));
+	if (length(s) != 12)
+		return s;
+	return sprintf('%s:%s:%s:%s:%s:%s',
+		substr(s, 0, 2), substr(s, 2, 2), substr(s, 4, 2),
+		substr(s, 6, 2), substr(s, 8, 2), substr(s, 10, 2)
+	);
+}
+
+function pool_get_classes(p) {
+	let out = [];
+	if (type(p?.['client-classes']) == 'array') {
+		for (let c in p['client-classes'])
+			push(out, c);
+	}
+	if (type(p?.['client-class']) == 'string' && length(p['client-class'])) {
+		if (!(p['client-class'] in out))
+			push(out, p['client-class']);
+	}
+	return out;
+}
+
+function parse_pool_range(pool_str) {
+	let s = trim(pool_str || '');
+	let m32 = match(s, /^([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)\/32$/);
+	if (m32) {
+		let v = ip_to_int(m32[1]);
+		return (v >= 0) ? { start: v, end: v, single: true, ip: m32[1] } : null;
+	}
+	let mr = match(s, /^([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)\s*-\s*([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)$/);
+	if (mr) {
+		let a = ip_to_int(mr[1]);
+		let b = ip_to_int(mr[2]);
+		if (a >= 0 && b >= a)
+			return { start: a, end: b, single: (a == b), ip: mr[1] };
+	}
+	return null;
+}
+
+function parse_opt82_test(test_str) {
+	let s = test_str || '';
+	let cid = match(s, /substring\(\s*option\[82\]\.option\[1\]\.hex\s*,\s*([0-9]+)\s*,\s*([0-9]+)\s*\)\s*==\s*0x([0-9a-fA-F]+)/);
+	let rid = match(s, /substring\(\s*option\[82\]\.option\[2\]\.hex\s*,\s*([0-9]+)\s*,\s*([0-9]+)\s*\)\s*==\s*0x([0-9a-fA-F]+)/);
+	if (!cid || !rid)
+		return null;
+	return {
+		cid_offset: +cid[1],
+		cid_len: +cid[2],
+		port: hex(cid[3]),
+		rid_offset: +rid[1],
+		rid_len: +rid[2],
+		switch_mac: hex_to_mac(rid[3])
+	};
+}
+
+function build_opt82_test(switch_mac, port, cid_offset, cid_len, rid_offset, rid_len) {
+	let port_fmt = sprintf('0x%%0%dx', (cid_len > 0 ? cid_len : 1) * 2);
+	let port_hex = sprintf(port_fmt, +port);
+	let mac_hex = '0x' + mac_to_hex(switch_mac);
+	return sprintf(
+		'substring(option[82].option[1].hex, %d, %d) == %s and substring(option[82].option[2].hex, %d, %d) == %s',
+		+cid_offset, +cid_len, port_hex,
+		+rid_offset, +rid_len, mac_hex
+	);
+}
+
 function load_kea_config() {
 	let info = {
 		lease_file: DEFAULT_CSV,
@@ -28,7 +146,8 @@ function load_kea_config() {
 		subnets: {},
 		reserved_macs: {},
 		reserved_ips: {},
-		reserved_hostnames: {}
+		reserved_hostnames: {},
+		port_pool_ips: {}
 	};
 
 	let cfg = load_raw_config();
@@ -41,6 +160,14 @@ function load_kea_config() {
 
 	if (d4['control-socket']?.['socket-type'] == 'unix' && d4['control-socket']?.['socket-name'])
 		info.ctrl_socket = d4['control-socket']['socket-name'];
+
+	let opt82_classes = {};
+	if (type(d4['client-classes']) == 'array') {
+		for (let cc in d4['client-classes']) {
+			if (cc.name && parse_opt82_test(cc.test))
+				opt82_classes[cc.name] = true;
+		}
+	}
 
 	if (type(d4.subnet4) == 'array') {
 		for (let s in d4.subnet4) {
@@ -67,48 +194,21 @@ function load_kea_config() {
 					}
 				}
 			}
+			if (type(s.pools) == 'array') {
+				for (let p in s.pools) {
+					let pr = parse_pool_range(p.pool);
+					if (!pr || !pr.single)
+						continue;
+					for (let cname in pool_get_classes(p)) {
+						if (opt82_classes[cname])
+							info.port_pool_ips[pr.ip] = cname;
+					}
+				}
+			}
 		}
 	}
 
 	return info;
-}
-
-function ip_to_int(ip) {
-	let p = split(ip || '', '.');
-	if (length(p) != 4)
-		return -1;
-	let out = 0;
-	for (let i = 0; i < 4; i++) {
-		if (!match(p[i], /^[0-9]+$/))
-			return -1;
-		let n = +p[i];
-		if (n < 0 || n > 255)
-			return -1;
-		out = out * 256 + n;
-	}
-	return out;
-}
-
-function ip_in_cidr(ip, cidr) {
-	let parts = split(cidr || '', '/');
-	if (length(parts) != 2)
-		return false;
-	let ip_n = ip_to_int(ip);
-	let net_n = ip_to_int(parts[0]);
-	let prefix = +parts[1];
-	if (ip_n < 0 || net_n < 0 || prefix < 0 || prefix > 32)
-		return false;
-	let shift = 32 - prefix;
-	let div = (shift >= 32) ? 4294967296 : (1 << shift);
-	return int(ip_n / div) == int(net_n / div);
-}
-
-function is_valid_mac(mac) {
-	return !!match(mac || '', /^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/);
-}
-
-function is_valid_ipv4(ip) {
-	return ip_to_int(ip) >= 0;
 }
 
 function parse_csv_line(line) {
@@ -254,10 +354,25 @@ function enrich_and_sort(leases, cfg) {
 		let sinfo = cfg.subnets[sprintf('%d', l.subnet_id || 0)];
 		l.interface = sinfo?.interface || '';
 		l.subnet = sinfo?.subnet || '';
-		l.static = !!(
+
+		let is_mac_static = !!(
 			(l.macaddr && cfg.reserved_macs[l.macaddr]) ||
 			(l.ipaddr && cfg.reserved_ips[l.ipaddr])
 		);
+		let port_class = l.ipaddr ? (cfg.port_pool_ips[l.ipaddr] || '') : '';
+
+		if (is_mac_static) {
+			l.static = true;
+			l.static_type = 'mac';
+		} else if (length(port_class)) {
+			l.static = true;
+			l.static_type = 'port';
+			l.port_class = port_class;
+		} else {
+			l.static = false;
+			l.static_type = '';
+		}
+
 		if (!l.hostname) {
 			l.hostname = cfg.reserved_hostnames[l.macaddr] ||
 			             cfg.reserved_hostnames[l.ipaddr] || '';
@@ -362,6 +477,83 @@ function has_conflict(subnet, mac, ip, skip_entry) {
 			return sprintf('IP %s is already reserved in subnet %s', ip, subnet.subnet);
 	}
 	return null;
+}
+
+function clone_pool_with_range(orig, new_pool_str) {
+	let copy = {};
+	for (let k, v in orig)
+		copy[k] = v;
+	copy.pool = new_pool_str;
+	return copy;
+}
+
+function carve_ip_for_port_pool(subnet, ip_str, class_name) {
+	let ip_n = ip_to_int(ip_str);
+	if (type(subnet.pools) != 'array')
+		subnet.pools = [];
+
+	let new_pools = [];
+	for (let p in subnet.pools) {
+		let pr = parse_pool_range(p.pool);
+		if (!pr || ip_n < pr.start || ip_n > pr.end) {
+			push(new_pools, p);
+			continue;
+		}
+
+		let classes = pool_get_classes(p);
+		let is_dynamic = (length(classes) == 0 || ('UNKNOWN' in classes));
+		if (!is_dynamic) {
+			return sprintf('IP %s overlaps existing class pool "%s" (%s)', ip_str, p.pool, join(', ', classes));
+		}
+
+		if (pr.start < ip_n) {
+			let left = (pr.start == ip_n - 1)
+				? sprintf('%s - %s', int_to_ip(pr.start), int_to_ip(pr.start))
+				: sprintf('%s - %s', int_to_ip(pr.start), int_to_ip(ip_n - 1));
+			push(new_pools, clone_pool_with_range(p, left));
+		}
+		if (ip_n < pr.end) {
+			let right = (ip_n + 1 == pr.end)
+				? sprintf('%s - %s', int_to_ip(pr.end), int_to_ip(pr.end))
+				: sprintf('%s - %s', int_to_ip(ip_n + 1), int_to_ip(pr.end));
+			push(new_pools, clone_pool_with_range(p, right));
+		}
+	}
+
+	unshift(new_pools, {
+		pool: ip_str + '/32',
+		'client-classes': [ class_name ]
+	});
+	subnet.pools = new_pools;
+	return null;
+}
+
+function remove_port_pool(subnet, class_name, ip_str) {
+	if (!subnet || type(subnet.pools) != 'array')
+		return false;
+	let removed = false;
+	let out = [];
+	for (let p in subnet.pools) {
+		let pr = parse_pool_range(p.pool);
+		let classes = pool_get_classes(p);
+		if (pr && pr.single && pr.ip == ip_str && (class_name in classes)) {
+			removed = true;
+			continue;
+		}
+		push(out, p);
+	}
+	subnet.pools = out;
+	return removed;
+}
+
+function class_used_by_any_pool(cfg, class_name) {
+	for (let s in (cfg?.Dhcp4?.subnet4 || [])) {
+		for (let p in (s.pools || [])) {
+			if (class_name in pool_get_classes(p))
+				return true;
+		}
+	}
+	return false;
 }
 
 const methods = {
@@ -548,7 +740,6 @@ const methods = {
 			if (conflict)
 				return { ok: false, error: conflict };
 
-			// Preserve all extra fields (option-data, user-context, client-classes, etc.)
 			entry['hw-address'] = mac;
 			entry['ip-address'] = ip;
 			set_optional_field(entry, 'hostname', req.args.hostname);
@@ -596,6 +787,245 @@ const methods = {
 				return { ok: false, error: 'Reservation not found' };
 
 			splice(subnet.reservations, found_idx, 1);
+			return validate_and_apply_config(cfg);
+		}
+	},
+
+	getPortBindings: {
+		call: function() {
+			let cfg = load_raw_config();
+			let d4 = cfg?.Dhcp4;
+			if (!d4)
+				return { subnets: [], switches: [], bindings: [] };
+
+			let class_map = {};
+			for (let cc in (d4['client-classes'] || [])) {
+				let parsed = parse_opt82_test(cc.test);
+				if (cc.name && parsed) {
+					parsed.test = cc.test;
+					class_map[cc.name] = parsed;
+				}
+			}
+
+			let subnets = [];
+			let bindings = [];
+			let seen_sw = {};
+			let switches = [];
+
+			for (let s in (d4.subnet4 || [])) {
+				let sid = +(s.id || 0);
+				push(subnets, {
+					id: sid,
+					subnet: s.subnet || '',
+					interface: s.interface || ''
+				});
+
+				for (let p in (s.pools || [])) {
+					let pr = parse_pool_range(p.pool);
+					if (!pr || !pr.single)
+						continue;
+					for (let cname in pool_get_classes(p)) {
+						let info = class_map[cname];
+						if (!info)
+							continue;
+						push(bindings, {
+							class_name: cname,
+							subnet_id: sid,
+							interface: s.interface || '',
+							subnet: s.subnet || '',
+							ip_address: pr.ip,
+							switch_mac: info.switch_mac,
+							port: info.port,
+							cid_offset: info.cid_offset,
+							cid_len: info.cid_len,
+							rid_offset: info.rid_offset,
+							rid_len: info.rid_len,
+							test: info.test
+						});
+						if (!seen_sw[info.switch_mac]) {
+							seen_sw[info.switch_mac] = true;
+							push(switches, {
+								mac: info.switch_mac,
+								cid_offset: info.cid_offset,
+								cid_len: info.cid_len,
+								rid_offset: info.rid_offset,
+								rid_len: info.rid_len
+							});
+						}
+					}
+				}
+			}
+
+			sort(bindings, (a, b) => ip_to_int(a.ip_address) - ip_to_int(b.ip_address));
+			return {
+				subnets: subnets,
+				switches: switches,
+				bindings: bindings
+			};
+		}
+	},
+
+	addPortBinding: {
+		args: {
+			subnet_id: 0,
+			ip_address: '',
+			switch_mac: '',
+			port: 0,
+			class_name: '',
+			cid_offset: 5,
+			cid_len: 1,
+			rid_offset: 2,
+			rid_len: 6
+		},
+		call: function(req) {
+			let ip = trim(req.args.ip_address || '');
+			let sw_mac = lc(trim(req.args.switch_mac || ''));
+			let port = +(req.args.port || 0);
+			let cid_off = (req.args.cid_offset != null) ? +req.args.cid_offset : 5;
+			let cid_len = (req.args.cid_len != null && +req.args.cid_len > 0) ? +req.args.cid_len : 1;
+			let rid_off = (req.args.rid_offset != null) ? +req.args.rid_offset : 2;
+			let rid_len = (req.args.rid_len != null && +req.args.rid_len > 0) ? +req.args.rid_len : 6;
+
+			if (!is_valid_ipv4(ip))
+				return { ok: false, error: 'Invalid IPv4 address' };
+			if (!is_valid_mac(sw_mac))
+				return { ok: false, error: 'Invalid Switch MAC format (expected aa:bb:cc:dd:ee:ff)' };
+			if (port < 1 || port > 65535)
+				return { ok: false, error: 'Port number must be between 1 and 65535' };
+
+			let cname = trim(req.args.class_name || '');
+			if (!length(cname))
+				cname = sprintf('sw-%s-port-%d', substr(mac_to_hex(sw_mac), 6, 6), port);
+			if (!match(cname, /^[A-Za-z0-9_.-]+$/))
+				return { ok: false, error: 'Invalid class name (allowed: letters, digits, _, ., -)' };
+
+			let cfg = load_raw_config();
+			if (!cfg)
+				return { ok: false, error: 'Failed to read /etc/kea/kea-dhcp4.conf' };
+
+			let subnet = find_subnet(cfg, req.args.subnet_id, ip);
+			if (!subnet)
+				return { ok: false, error: 'No matching Kea subnet found for IP ' + ip };
+			if (!ip_in_cidr(ip, subnet.subnet))
+				return { ok: false, error: sprintf('IP %s is outside subnet %s', ip, subnet.subnet) };
+
+			if (type(cfg.Dhcp4['client-classes']) != 'array')
+				cfg.Dhcp4['client-classes'] = [];
+
+			for (let cc in cfg.Dhcp4['client-classes']) {
+				if (cc.name == cname)
+					return { ok: false, error: sprintf('Client class "%s" already exists', cname) };
+			}
+
+			let err = carve_ip_for_port_pool(subnet, ip, cname);
+			if (err)
+				return { ok: false, error: err };
+
+			push(cfg.Dhcp4['client-classes'], {
+				name: cname,
+				test: build_opt82_test(sw_mac, port, cid_off, cid_len, rid_off, rid_len)
+			});
+
+			return validate_and_apply_config(cfg);
+		}
+	},
+
+	updatePortBinding: {
+		args: {
+			orig_class_name: '',
+			orig_subnet_id: 0,
+			orig_ip_address: '',
+			subnet_id: 0,
+			ip_address: '',
+			switch_mac: '',
+			port: 0,
+			class_name: '',
+			cid_offset: 5,
+			cid_len: 1,
+			rid_offset: 2,
+			rid_len: 6
+		},
+		call: function(req) {
+			let orig_cname = trim(req.args.orig_class_name || '');
+			let orig_ip = trim(req.args.orig_ip_address || '');
+			let ip = trim(req.args.ip_address || '');
+			let sw_mac = lc(trim(req.args.switch_mac || ''));
+			let port = +(req.args.port || 0);
+			let cid_off = (req.args.cid_offset != null) ? +req.args.cid_offset : 5;
+			let cid_len = (req.args.cid_len != null && +req.args.cid_len > 0) ? +req.args.cid_len : 1;
+			let rid_off = (req.args.rid_offset != null) ? +req.args.rid_offset : 2;
+			let rid_len = (req.args.rid_len != null && +req.args.rid_len > 0) ? +req.args.rid_len : 6;
+			let cname = trim(req.args.class_name || '') || orig_cname;
+
+			if (!is_valid_ipv4(ip))
+				return { ok: false, error: 'Invalid IPv4 address' };
+			if (!is_valid_mac(sw_mac))
+				return { ok: false, error: 'Invalid Switch MAC format (expected aa:bb:cc:dd:ee:ff)' };
+			if (port < 1 || port > 65535)
+				return { ok: false, error: 'Port number must be between 1 and 65535' };
+			if (!match(cname, /^[A-Za-z0-9_.-]+$/))
+				return { ok: false, error: 'Invalid class name' };
+
+			let cfg = load_raw_config();
+			if (!cfg)
+				return { ok: false, error: 'Failed to read /etc/kea/kea-dhcp4.conf' };
+
+			let classes = cfg.Dhcp4['client-classes'];
+			if (type(classes) != 'array')
+				return { ok: false, error: 'No client-classes defined in config' };
+
+			let cc_idx = -1;
+			for (let i = 0; i < length(classes); i++) {
+				if (classes[i].name == orig_cname)
+					cc_idx = i;
+				else if (classes[i].name == cname)
+					return { ok: false, error: sprintf('Client class "%s" already exists', cname) };
+			}
+			if (cc_idx < 0)
+				return { ok: false, error: sprintf('Original client class "%s" not found', orig_cname) };
+
+			let orig_subnet = find_subnet(cfg, req.args.orig_subnet_id, orig_ip);
+			let target_subnet = find_subnet(cfg, req.args.subnet_id, ip);
+			if (!target_subnet)
+				return { ok: false, error: 'No matching target subnet found for IP ' + ip };
+			if (!ip_in_cidr(ip, target_subnet.subnet))
+				return { ok: false, error: sprintf('IP %s is outside subnet %s', ip, target_subnet.subnet) };
+
+			remove_port_pool(orig_subnet, orig_cname, orig_ip);
+
+			let err = carve_ip_for_port_pool(target_subnet, ip, cname);
+			if (err)
+				return { ok: false, error: err };
+
+			classes[cc_idx].name = cname;
+			classes[cc_idx].test = build_opt82_test(sw_mac, port, cid_off, cid_len, rid_off, rid_len);
+
+			return validate_and_apply_config(cfg);
+		}
+	},
+
+	deletePortBinding: {
+		args: {
+			class_name: '',
+			subnet_id: 0,
+			ip_address: ''
+		},
+		call: function(req) {
+			let cname = trim(req.args.class_name || '');
+			let ip = trim(req.args.ip_address || '');
+
+			let cfg = load_raw_config();
+			if (!cfg)
+				return { ok: false, error: 'Failed to read /etc/kea/kea-dhcp4.conf' };
+
+			let subnet = find_subnet(cfg, req.args.subnet_id, ip);
+			if (!remove_port_pool(subnet, cname, ip))
+				return { ok: false, error: sprintf('Port pool %s (%s) not found', ip, cname) };
+
+			if (!class_used_by_any_pool(cfg, cname) && type(cfg.Dhcp4['client-classes']) == 'array') {
+				cfg.Dhcp4['client-classes'] = filter(cfg.Dhcp4['client-classes'], cc => cc.name != cname);
+			}
+
 			return validate_and_apply_config(cfg);
 		}
 	}

@@ -9,17 +9,20 @@
 	},
 
 	"luci-mod-network-kea": {
-		"description": "Grant access to Kea DHCP static reservations management",
+		"description": "Grant access to Kea DHCP static reservations and port bindings management",
 		"read": {
 			"ubus": {
-				"luci.kea": [ "getDHCPLeases", "getReservations" ],
+				"luci.kea": [ "getDHCPLeases", "getReservations", "getPortBindings" ],
 				"luci-rpc": [ "getDHCPLeases", "getHostHints" ],
 				"fingerprint": [ "fingerprint" ]
 			}
 		},
 		"write": {
 			"ubus": {
-				"luci.kea": [ "addReservation", "updateReservation", "deleteReservation" ]
+				"luci.kea": [
+					"addReservation", "updateReservation", "deleteReservation",
+					"addPortBinding", "updatePortBinding", "deletePortBinding"
+				]
 			}
 		}
 	}

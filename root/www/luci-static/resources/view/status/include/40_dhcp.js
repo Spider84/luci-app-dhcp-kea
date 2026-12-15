@@ -120,7 +120,7 @@ return baseclass.extend({
 				'%h'.format(host || '-'),
 				lease.ipaddr || '-',
 				'%h'.format(vendor ? '%s (%s)'.format(mac, vendor) : (mac || '-')),
-				lease.static ? _('Static') : _('Dynamic'),
+				lease.static_type === 'port' ? _('Static (Port)') : (lease.static ? _('Static') : _('Dynamic')),
 				exp
 			];
 
