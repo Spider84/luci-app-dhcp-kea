@@ -12,7 +12,7 @@
 		"description": "Grant access to Kea DHCP static reservations and port bindings management",
 		"read": {
 			"ubus": {
-				"luci.kea": [ "getDHCPLeases", "getReservations", "getPortBindings" ],
+				"luci.kea": [ "getDHCPLeases", "getReservations", "getPortBindings", "getLeaseSettings" ],
 				"luci-rpc": [ "getDHCPLeases", "getHostHints" ],
 				"fingerprint": [ "fingerprint" ]
 			}
@@ -21,7 +21,8 @@
 			"ubus": {
 				"luci.kea": [
 					"addReservation", "updateReservation", "deleteReservation",
-					"addPortBinding", "updatePortBinding", "deletePortBinding"
+					"addPortBinding", "updatePortBinding", "deletePortBinding",
+					"updateLeaseSettings"
 				]
 			}
 		}

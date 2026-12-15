@@ -13,6 +13,7 @@ Declares `replaces: luci-mod-status luci-mod-network` and conflicts with `dnsmas
 - Live DHCPv4 leases via Kea control socket (`lease4-get-all`) with automatic memfile CSV fallback.
 - Static reservations management (`/admin/network/dhcp`): list/filter/search/add/edit/delete reservations in `/etc/kea/kea-dhcp4.conf`, preserving extra fields (`option-data`, etc.).
 - Safe apply: validates with `kea-dhcp4 -t` before replacing config, keeps `/etc/kea/kea-dhcp4.conf.luci.bak`, applies via live `config-reload` over control socket.
+- Global lease lifetime settings (`valid-lifetime`, optional `min-valid-lifetime`/`max-valid-lifetime`) on the Network DHCP page.
 - Working **Reserve IP** button on both Status Overview and Network DHCP pages.
 
 ## Build
@@ -21,4 +22,4 @@ Declares `replaces: luci-mod-status luci-mod-network` and conflicts with `dnsmas
 ./build-apk.sh
 ```
 
-Output: `dist/luci-mod-status-kea-1.2.2-r1.apk`
+Output: `dist/luci-mod-status-kea-1.3.0-r1.apk`

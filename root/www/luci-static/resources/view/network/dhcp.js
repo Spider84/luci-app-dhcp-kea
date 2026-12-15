@@ -76,6 +76,19 @@ const callKeaDeletePortBinding = rpc.declare({
 	expect: { '': {} }
 });
 
+const callKeaLeaseSettings = rpc.declare({
+	object: 'luci.kea',
+	method: 'getLeaseSettings',
+	expect: { '': {} }
+});
+
+const callKeaUpdateLeaseSettings = rpc.declare({
+	object: 'luci.kea',
+	method: 'updateLeaseSettings',
+	params: [ 'valid_lifetime', 'min_valid_lifetime', 'max_valid_lifetime' ],
+	expect: { '': {} }
+});
+
 const callLuciDHCPLeases = rpc.declare({
 	object: 'luci-rpc',
 	method: 'getDHCPLeases',
@@ -118,6 +131,8 @@ return view.extend({
 	filterQuery: '',
 	activeTab: 'static',
 	isReadonly: false,
+	leaseSettings: {},
+	leaseInputs: null,
 
 	load() {
 		return Promise.all([
@@ -125,7 +140,8 @@ return view.extend({
 			L.resolveDefault(callKeaPortBindings(), { subnets: [], switches: [], bindings: [] }),
 			L.resolveDefault(callKeaDHCPLeases(), { dhcp_leases: [] }),
 			L.hasSystemFeature('odhcpd') ? L.resolveDefault(callLuciDHCPLeases(), { dhcp6_leases: [] }) : { dhcp6_leases: [] },
-			network.getHostHints()
+			network.getHostHints(),
+			L.resolveDefault(callKeaLeaseSettings(), { lease_settings: {} })
 		]);
 	},
 
@@ -134,14 +150,17 @@ return view.extend({
 			L.resolveDefault(callKeaReservations(), { subnets: [], reservations: [] }),
 			L.resolveDefault(callKeaPortBindings(), { subnets: [], switches: [], bindings: [] }),
 			L.resolveDefault(callKeaDHCPLeases(), { dhcp_leases: [] }),
-			L.hasSystemFeature('odhcpd') ? L.resolveDefault(callLuciDHCPLeases(), { dhcp6_leases: [] }) : { dhcp6_leases: [] }
-		]).then(L.bind(function([resData, portData, leaseData, lease6Data]) {
+			L.hasSystemFeature('odhcpd') ? L.resolveDefault(callLuciDHCPLeases(), { dhcp6_leases: [] }) : { dhcp6_leases: [] },
+			L.resolveDefault(callKeaLeaseSettings(), { lease_settings: {} })
+		]).then(L.bind(function([resData, portData, leaseData, lease6Data, settingsData]) {
 			this.subnets = Array.isArray(resData?.subnets) ? resData.subnets : [];
 			this.reservations = Array.isArray(resData?.reservations) ? resData.reservations : [];
 			this.portBindings = Array.isArray(portData?.bindings) ? portData.bindings : [];
 			this.knownSwitches = Array.isArray(portData?.switches) ? portData.switches : [];
 			this.activeLeases = Array.isArray(leaseData?.dhcp_leases) ? leaseData.dhcp_leases : [];
 			this.activeLeases6 = Array.isArray(lease6Data?.dhcp6_leases) ? lease6Data.dhcp6_leases : [];
+			this.leaseSettings = settingsData?.lease_settings || {};
+			this.updateLeaseSettingsInputs();
 			this.updateCounts();
 			this.renderStaticTable();
 			this.renderPortsTable();
@@ -161,9 +180,65 @@ return view.extend({
 			activeBadge.textContent = String(this.activeLeases.length);
 	},
 
+	updateLeaseSettingsInputs() {
+		if (!this.leaseInputs)
+			return;
+		const ls = this.leaseSettings || {};
+		this.leaseInputs.valid_lifetime.value = (ls.valid_lifetime != null) ? String(ls.valid_lifetime) : '';
+		this.leaseInputs.min_valid_lifetime.value = (ls.min_valid_lifetime != null) ? String(ls.min_valid_lifetime) : '';
+		this.leaseInputs.max_valid_lifetime.value = (ls.max_valid_lifetime != null) ? String(ls.max_valid_lifetime) : '';
+	},
+
+	saveLeaseSettings() {
+		if (!this.leaseInputs)
+			return;
+
+		const saveBtn = document.getElementById('kea-settings-save');
+		const errBox = document.getElementById('kea-settings-error');
+		if (errBox)
+			errBox.style.display = 'none';
+		if (saveBtn) {
+			saveBtn.disabled = true;
+			saveBtn.classList.add('spinning');
+		}
+
+		const valid = this.leaseInputs.valid_lifetime.value.trim();
+		const min = this.leaseInputs.min_valid_lifetime.value.trim();
+		const max = this.leaseInputs.max_valid_lifetime.value.trim();
+
+		callKeaUpdateLeaseSettings(valid, min, max).then(L.bind(function(res) {
+			if (saveBtn) {
+				saveBtn.disabled = false;
+				saveBtn.classList.remove('spinning');
+			}
+			if (res && res.ok) {
+				this.leaseSettings = res.lease_settings || this.leaseSettings;
+				this.updateLeaseSettingsInputs();
+				ui.addNotification(null, E('p', _('Lease settings updated and Kea reloaded.')), 'info');
+			} else if (errBox) {
+				errBox.textContent = res?.error || _('Validation failed');
+				errBox.style.display = '';
+			} else {
+				ui.addNotification(null, E('p', _('Failed to update lease settings: %s').format(res?.error || _('Unknown error'))), 'error');
+			}
+		}, this)).catch(function(err) {
+			if (saveBtn) {
+				saveBtn.disabled = false;
+				saveBtn.classList.remove('spinning');
+			}
+			const msg = err.message || String(err);
+			if (errBox) {
+				errBox.textContent = msg;
+				errBox.style.display = '';
+			} else {
+				ui.addNotification(null, E('p', _('RPC error: %s').format(msg)), 'error');
+			}
+		});
+	},
+
 	switchTab(tabName) {
 		this.activeTab = tabName;
-		const tabs = [ 'static', 'ports', 'active' ];
+		const tabs = [ 'static', 'ports', 'active', 'settings' ];
 		for (const t of tabs) {
 			const pane = document.getElementById('kea-pane-' + t);
 			const tab = document.getElementById('kea-tab-' + t);
@@ -680,7 +755,7 @@ return view.extend({
 		}, this)), E('em', _('No active leases found')));
 	},
 
-	render([resData, portData, leaseData, lease6Data, hostHints]) {
+	render([resData, portData, leaseData, lease6Data, hostHints, settingsData]) {
 		this.subnets = Array.isArray(resData?.subnets) ? resData.subnets : [];
 		this.reservations = Array.isArray(resData?.reservations) ? resData.reservations : [];
 		this.portBindings = Array.isArray(portData?.bindings) ? portData.bindings : [];
@@ -688,6 +763,7 @@ return view.extend({
 		this.activeLeases = Array.isArray(leaseData?.dhcp_leases) ? leaseData.dhcp_leases : [];
 		this.activeLeases6 = Array.isArray(lease6Data?.dhcp6_leases) ? lease6Data.dhcp6_leases : [];
 		this.hostHints = hostHints;
+		this.leaseSettings = settingsData?.lease_settings || {};
 		this.isReadonly = !L.hasViewPermission();
 
 		const subnetFilter = E('select', {
@@ -748,10 +824,66 @@ return view.extend({
 			])
 		]);
 
+		const ls = this.leaseSettings || {};
+		const leaseValidInput = E('input', {
+			'type': 'number', 'class': 'cbi-input-text', 'min': '1', 'max': '4294967295',
+			'value': (ls.valid_lifetime != null) ? String(ls.valid_lifetime) : ''
+		});
+		const leaseMinInput = E('input', {
+			'type': 'number', 'class': 'cbi-input-text', 'min': '0', 'max': '4294967295',
+			'placeholder': _('default'), 'value': (ls.min_valid_lifetime != null) ? String(ls.min_valid_lifetime) : ''
+		});
+		const leaseMaxInput = E('input', {
+			'type': 'number', 'class': 'cbi-input-text', 'min': '0', 'max': '4294967295',
+			'placeholder': _('default'), 'value': (ls.max_valid_lifetime != null) ? String(ls.max_valid_lifetime) : ''
+		});
+		this.leaseInputs = {
+			valid_lifetime: leaseValidInput,
+			min_valid_lifetime: leaseMinInput,
+			max_valid_lifetime: leaseMaxInput
+		};
+		if (this.isReadonly) {
+			leaseValidInput.disabled = true;
+			leaseMinInput.disabled = true;
+			leaseMaxInput.disabled = true;
+		}
+
+		const settingsErrBox = E('div', { 'id': 'kea-settings-error', 'class': 'alert-message error', 'style': 'display: none; margin-top: 8px; white-space: pre-wrap' });
+		const settingsFieldRow = function(label, input, hint) {
+			return E('div', { 'class': 'cbi-value' }, [
+				E('label', { 'class': 'cbi-value-title' }, label),
+				E('div', { 'class': 'cbi-value-field' }, input),
+				E('div', { 'class': 'cbi-value-description' }, hint)
+			]);
+		};
+
+		const settingsPane = E('div', { 'id': 'kea-pane-settings', 'class': 'cbi-section', 'style': 'display: none' }, [
+			E('div', { 'class': 'cbi-map-descr' },
+				_('Global DHCPv4 lease lifetime settings in /etc/kea/kea-dhcp4.conf.')
+			),
+			settingsFieldRow(_('Default lease time (seconds)'), leaseValidInput,
+				_('Used for clients that do not request a lease time via DHCP option 51.')),
+			settingsFieldRow(_('Minimum lease time (seconds, optional)'), leaseMinInput,
+				_('Leave empty to use the default value as the lower bound.')),
+			settingsFieldRow(_('Maximum lease time (seconds, optional)'), leaseMaxInput,
+				_('Leave empty to use the default value as the upper bound.')),
+			E('p', { 'class': 'cbi-value-description' },
+				_('Kea bounds client-requested lease times (option 51) by the min/default/max triplet.')
+			),
+			settingsErrBox,
+			this.isReadonly ? E([]) : E('div', { 'class': 'right', 'style': 'margin-top: 12px' }, [
+				E('button', {
+					'id': 'kea-settings-save',
+					'class': 'btn cbi-button-save',
+					'click': L.bind(this.saveLeaseSettings, this)
+				}, [ _('Save & Reload Kea') ])
+			])
+		]);
+
 		const viewEl = E('div', { 'class': 'cbi-map' }, [
 			E('h2', _('Kea DHCPv4')),
 			E('div', { 'class': 'cbi-map-descr' },
-				_('Manage static DHCPv4 reservations and Option 82 switch port bindings in /etc/kea/kea-dhcp4.conf (validated with kea-dhcp4 -t and applied via live config-reload).')
+				_('Manage Kea DHCPv4 reservations, Option 82 port bindings and global lease lifetime settings in /etc/kea/kea-dhcp4.conf (validated with kea-dhcp4 -t and applied via live config-reload).')
 			),
 			E('ul', { 'class': 'cbi-tabmenu' }, [
 				E('li', { 'id': 'kea-tab-static', 'class': 'cbi-tab' }, [
@@ -767,6 +899,11 @@ return view.extend({
 				E('li', { 'id': 'kea-tab-active', 'class': 'cbi-tab-disabled' }, [
 					E('a', { 'href': '#', 'click': L.bind(function(ev) { ev.preventDefault(); this.switchTab('active'); }, this) }, [
 						_('Active Leases'), ' (', E('span', { 'id': 'kea-count-active' }, String(this.activeLeases.length)), ')'
+					])
+				]),
+				E('li', { 'id': 'kea-tab-settings', 'class': 'cbi-tab-disabled' }, [
+					E('a', { 'href': '#', 'click': L.bind(function(ev) { ev.preventDefault(); this.switchTab('settings'); }, this) }, [
+						_('Settings')
 					])
 				])
 			]),
@@ -797,7 +934,8 @@ return view.extend({
 			]),
 			E('div', { 'id': 'kea-pane-active', 'class': 'cbi-section', 'style': 'display: none' }, [
 				activeTable
-			])
+			]),
+			settingsPane
 		]);
 
 		requestAnimationFrame(L.bind(function() {

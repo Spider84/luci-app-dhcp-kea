@@ -465,6 +465,23 @@ function set_optional_field(obj, key, val) {
 		delete obj[key];
 }
 
+function parse_lifetime_arg(val, name, required) {
+	let s = trim(sprintf('%s', (val == null) ? '' : val));
+	if (!length(s)) {
+		if (required)
+			return { error: name + ' is required' };
+		return { unset: true };
+	}
+	if (!match(s, /^[0-9]+$/))
+		return { error: name + ' must be an integer number of seconds' };
+	let n = +s;
+	if (n > 4294967295 || (required && n <= 0))
+		return { error: name + ' must be between 1 and 4294967295 seconds' };
+	if (!required && n < 0)
+		return { error: name + ' must be between 0 and 4294967295 seconds' };
+	return { value: n };
+}
+
 function has_conflict(subnet, mac, ip, skip_entry) {
 	if (type(subnet.reservations) != 'array')
 		return null;
@@ -649,6 +666,75 @@ const methods = {
 				subnets: subnets,
 				reservations: reservations
 			};
+		}
+	},
+
+	getLeaseSettings: {
+		call: function() {
+			let cfg = load_raw_config();
+			let d4 = cfg?.Dhcp4;
+			if (!d4)
+				return { lease_settings: {} };
+
+			return {
+				lease_settings: {
+					valid_lifetime: (d4['valid-lifetime'] == null) ? null : +d4['valid-lifetime'],
+					min_valid_lifetime: (d4['min-valid-lifetime'] == null) ? null : +d4['min-valid-lifetime'],
+					max_valid_lifetime: (d4['max-valid-lifetime'] == null) ? null : +d4['max-valid-lifetime']
+				}
+			};
+		}
+	},
+
+	updateLeaseSettings: {
+		args: {
+			valid_lifetime: '',
+			min_valid_lifetime: '',
+			max_valid_lifetime: ''
+		},
+		call: function(req) {
+			let valid = parse_lifetime_arg(req.args.valid_lifetime, 'Default lease time', true);
+			if (valid.error)
+				return { ok: false, error: valid.error };
+
+			let min = parse_lifetime_arg(req.args.min_valid_lifetime, 'Minimum lease time', false);
+			if (min.error)
+				return { ok: false, error: min.error };
+
+			let max = parse_lifetime_arg(req.args.max_valid_lifetime, 'Maximum lease time', false);
+			if (max.error)
+				return { ok: false, error: max.error };
+
+			if (min.value != null && min.value > valid.value)
+				return { ok: false, error: 'Minimum lease time cannot be greater than default lease time' };
+			if (max.value != null && max.value < valid.value)
+				return { ok: false, error: 'Maximum lease time cannot be less than default lease time' };
+			if (min.value != null && max.value != null && min.value > max.value)
+				return { ok: false, error: 'Minimum lease time cannot be greater than maximum lease time' };
+
+			let cfg = load_raw_config();
+			if (!cfg || !cfg.Dhcp4)
+				return { ok: false, error: 'Failed to read /etc/kea/kea-dhcp4.conf' };
+
+			cfg.Dhcp4['valid-lifetime'] = valid.value;
+			if (min.unset)
+				delete cfg.Dhcp4['min-valid-lifetime'];
+			else
+				cfg.Dhcp4['min-valid-lifetime'] = min.value;
+			if (max.unset)
+				delete cfg.Dhcp4['max-valid-lifetime'];
+			else
+				cfg.Dhcp4['max-valid-lifetime'] = max.value;
+
+			let res = validate_and_apply_config(cfg);
+			if (res.ok) {
+				res.lease_settings = {
+					valid_lifetime: valid.value,
+					min_valid_lifetime: min.value,
+					max_valid_lifetime: max.value
+				};
+			}
+			return res;
 		}
 	},
 
