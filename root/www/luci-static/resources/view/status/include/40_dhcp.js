@@ -137,7 +137,7 @@ return baseclass.extend({
 		}, this)), E('em', _('No active leases found')));
 
 		const nodes = [
-			E('h3', _('Active DHCPv4 Leases (Kea)')),
+			E('h3', _('Active DHCPv4 Leases (Kea) (%d)').format(leases.length)),
 			table
 		];
 

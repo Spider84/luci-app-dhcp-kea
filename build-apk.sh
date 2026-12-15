@@ -9,7 +9,7 @@ FAKED_BIN="$SDK_DIR/staging_dir/host/bin/faked"
 FAKEROOT_LIB="$SDK_DIR/staging_dir/host/lib/libfakeroot.so"
 
 PKG_NAME="luci-mod-status-kea"
-PKG_VERSION="${PKG_VERSION:-1.2.2-r1}"
+PKG_VERSION="${PKG_VERSION:-1.2.3-r1}"
 OUT_DIR="$SCRIPT_DIR/dist"
 STAGE_DIR="$SCRIPT_DIR/build/stage"
 ID_ROOT="$SCRIPT_DIR/build/idroot"
