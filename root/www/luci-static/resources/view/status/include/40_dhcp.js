@@ -104,13 +104,7 @@ return baseclass.extend({
 
 			const mac = lease.macaddr ? lease.macaddr.toLowerCase() : '';
 			const hint = mac ? machints.filter(function(h) { return h[0].toLowerCase() === mac; })[0] : null;
-			let host = null;
-			if (hint && lease.hostname && lease.hostname !== hint[1])
-				host = '%s (%s)'.format(lease.hostname, hint[1]);
-			else if (lease.hostname)
-				host = lease.hostname;
-			else if (hint)
-				host = hint[1];
+			const host = lease.hostname || (hint ? hint[1] : null);
 
 			const vendor = (ufp_list && mac) ? (ufp_list[mac]?.vendor ?? null) : null;
 			const iface = lease.interface || (lease.subnet ? lease.subnet : '-');
@@ -164,13 +158,7 @@ return baseclass.extend({
 
 				const mac = lease.macaddr ? lease.macaddr.toLowerCase() : '';
 				const hint = mac ? machints.filter(function(h) { return h[0].toLowerCase() === mac; })[0] : null;
-				let host = null;
-				if (hint && lease.hostname && lease.hostname !== hint[1] && lease.ip6addr !== hint[1])
-					host = '%s (%s)'.format(lease.hostname, hint[1]);
-				else if (lease.hostname)
-					host = lease.hostname;
-				else if (hint)
-					host = hint[1];
+				const host = lease.hostname || (hint ? hint[1] : null);
 
 				const columns = [
 					'%h'.format(host || '-'),
