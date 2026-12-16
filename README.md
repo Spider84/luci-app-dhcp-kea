@@ -23,3 +23,59 @@ Declares `replaces: luci-mod-status luci-mod-network` and conflicts with `dnsmas
 ```
 
 Output: `dist/luci-mod-status-kea-1.3.1-r1.apk`
+
+## CI
+
+GitHub Actions (`.github/workflows/build-apk.yml`) builds the APK on every
+push to `main` (uploaded as a workflow artifact) and on `v*` tags — the tag
+build additionally generates an apk repository index (`packages.adb`) and
+publishes both files in a GitHub Release, so each release doubles as an
+installable apk repository.
+
+## Install / update via apk repository (GitHub Releases)
+
+Each `v*` release contains `packages.adb` next to the `.apk`, so the release
+page works as an apk repository. Register it once on the router:
+
+```sh
+echo 'https://github.com/Spider84/luci-app-dhcp-kea/releases/latest/download/packages.adb' \
+    >> /etc/apk/repositories.d/customfeeds.list
+apk update
+apk add --allow-untrusted luci-mod-status-kea
+```
+
+Notes:
+
+- The repository name (`luci-app-dhcp-kea`) differs from the package name
+  (`luci-mod-status-kea`) — install by package name.
+- Packages are unsigned: `--allow-untrusted` is required for `apk add` and
+  `apk upgrade`.
+- `releases/latest/download/` always resolves to the newest release, so new
+  `v*` tags are picked up by a plain `apk update`.
+- Requires apk-tools 3.x with v3 indexes (`packages.adb`) — OpenWrt 25.12.
+  Not compatible with opkg-based releases (<= 24.10).
+
+## Build as an OpenWrt feed
+
+The Makefile lives at the repository root; `scripts/feeds` scans feeds
+recursively for `Makefile` + `BuildPackage`, so the repo can be used
+directly as a custom feed:
+
+```sh
+cd <openwrt-buildroot>
+echo 'src-git luci-app-dhcp-kea https://github.com/Spider84/luci-app-dhcp-kea.git;main' \
+    >> feeds.conf.default
+./scripts/feeds update -a
+./scripts/feeds install -p luci-app-dhcp-kea luci-mod-status-kea
+```
+
+Then enable `luci-app-dhcp-kea / luci-mod-status-kea` in `make menuconfig`
+(LuCI → Modules) and run `make`.
+
+Caveats vs `build-apk.sh`:
+
+- `package-pack.mk` does not propagate apk-specific metadata
+  (`replaces:`, `!dnsmasq`) into the built package — verify with
+  `apk info -a luci-mod-status-kea` on the target. When needed, remove the
+  stock modules manually: `apk del luci-mod-status luci-mod-network`.
+- The feed build produces the same file set; runtime behaviour is identical.

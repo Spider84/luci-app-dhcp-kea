@@ -38,8 +38,17 @@ jobs:
           path: dist/*.apk
           if-no-files-found: error
 
+      - name: Prepare apk repository index
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          mkdir -p repo
+          cp dist/*.apk repo/
+          "$OPENWRT_SDK/staging_dir/host/bin/apk" --allow-untrusted mkndx \
+            -o repo/packages.adb repo/*.apk
+          ls -la repo/
+
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release create "$GITHUB_REF_NAME" dist/*.apk --title "$GITHUB_REF_NAME" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" repo/* --title "$GITHUB_REF_NAME" --generate-notes
