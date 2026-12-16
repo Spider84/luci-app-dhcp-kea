@@ -40,7 +40,7 @@ page works as an apk repository. Register it once on the router:
 ```sh
 echo 'https://github.com/Spider84/luci-app-dhcp-kea/releases/latest/download/packages.adb' \
     >> /etc/apk/repositories.d/customfeeds.list
-apk update
+apk --allow-untrusted update
 apk add --allow-untrusted luci-mod-status-kea
 ```
 
@@ -48,8 +48,9 @@ Notes:
 
 - The repository name (`luci-app-dhcp-kea`) differs from the package name
   (`luci-mod-status-kea`) — install by package name.
-- Packages are unsigned: `--allow-untrusted` is required for `apk add` and
-  `apk upgrade`.
+- Packages and the index are unsigned: `--allow-untrusted` is required for
+  `apk update`, `apk add` and `apk upgrade`, otherwise the index is skipped
+  as UNTRUSTED.
 - `releases/latest/download/` always resolves to the newest release, so new
   `v*` tags are picked up by a plain `apk update`.
 - Requires apk-tools 3.x with v3 indexes (`packages.adb`) — OpenWrt 25.12.
