@@ -1,0 +1,48 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install zstd
+        run: sudo apt-get update && sudo apt-get install -y zstd
+
+      - name: Download OpenWrt SDK
+        run: |
+          curl -fL --retry 3 -o sdk.tar.zst \
+            "https://downloads.openwrt.org/releases/25.12.6/targets/x86/64/openwrt-sdk-25.12.6-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst"
+
+      - name: Extract SDK host tools
+        run: |
+          mkdir -p sdk
+          tar --zstd -xf sdk.tar.zst -C sdk \
+            --wildcards '*/staging_dir/host/*'
+          SDK_DIR="$(echo sdk/openwrt-sdk-*)"
+          ls "$SDK_DIR/staging_dir/host/bin/apk" \
+             "$SDK_DIR/staging_dir/host/bin/fakeroot" \
+             "$SDK_DIR/staging_dir/host/lib/libfakeroot.so"
+          echo "OPENWRT_SDK=$PWD/$SDK_DIR" >> "$GITHUB_ENV"
+
+      - name: Build APK
+        run: ./build-apk.sh
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: luci-app-dhcp-kea
+          path: dist/*.apk
+          if-no-files-found: error
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create "$GITHUB_REF_NAME" dist/*.apk --title "$GITHUB_REF_NAME" --generate-notes
