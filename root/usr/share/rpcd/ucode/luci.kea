@@ -9,13 +9,80 @@ const DEFAULT_CONF = '/etc/kea/kea-dhcp4.conf';
 const BACKUP_CONF = '/etc/kea/kea-dhcp4.conf.luci.bak';
 const DEFAULT_CSV = '/var/lib/kea/kea-leases4.csv';
 const DEFAULT_SOCK = '/var/run/kea/kea4-ctrl-socket';
+const DEFAULT_CONF6 = '/etc/kea/kea-dhcp6.conf';
+const DEFAULT_CSV6 = '/var/lib/kea/kea-leases6.csv';
+const DEFAULT_SOCK6 = '/var/run/kea/kea6-ctrl-socket';
 
-function load_raw_config() {
-	let raw = readfile(DEFAULT_CONF);
+function strip_json_comments(src) {
+	let out = '';
+	let in_string = false;
+	let escaped = false;
+	let len = length(src);
+
+	for (let i = 0; i < len; i++) {
+		let ch = substr(src, i, 1);
+
+		if (in_string) {
+			out += ch;
+			if (escaped)
+				escaped = false;
+			else if (ch == '\\')
+				escaped = true;
+			else if (ch == '"')
+				in_string = false;
+			continue;
+		}
+
+		if (ch == '"') {
+			in_string = true;
+			out += ch;
+			continue;
+		}
+
+		if (ch == '#') {
+			while (i < len && substr(src, i, 1) != '\n')
+				i++;
+			if (i < len)
+				out += '\n';
+			continue;
+		}
+
+		if (ch == '/' && i + 1 < len) {
+			let next = substr(src, i + 1, 1);
+			if (next == '/') {
+				while (i < len && substr(src, i, 1) != '\n')
+					i++;
+				if (i < len)
+					out += '\n';
+				continue;
+			}
+			if (next == '*') {
+				i += 2;
+				while (i < len) {
+					if (substr(src, i, 1) == '*' && i + 1 < len && substr(src, i + 1, 1) == '/') {
+						i++;
+						break;
+					}
+					if (substr(src, i, 1) == '\n')
+						out += '\n';
+					i++;
+				}
+				continue;
+			}
+		}
+
+		out += ch;
+	}
+
+	return out;
+}
+
+function load_raw_config(path) {
+	let raw = readfile(path || DEFAULT_CONF);
 	if (!raw)
 		return null;
 	try {
-		return json(raw);
+		return json(strip_json_comments(raw));
 	} catch (e) {
 		return null;
 	}
@@ -211,6 +278,38 @@ function load_kea_config() {
 	return info;
 }
 
+function load_kea6_config() {
+	let info = {
+		lease_file: DEFAULT_CSV6,
+		ctrl_socket: DEFAULT_SOCK6,
+		subnets: {}
+	};
+
+	let cfg = load_raw_config(DEFAULT_CONF6);
+	let d6 = cfg?.Dhcp6;
+	if (!d6)
+		return info;
+
+	if (d6['lease-database']?.name)
+		info.lease_file = d6['lease-database'].name;
+
+	if (d6['control-socket']?.['socket-type'] == 'unix' && d6['control-socket']?.['socket-name'])
+		info.ctrl_socket = d6['control-socket']['socket-name'];
+
+	if (type(d6.subnet6) == 'array') {
+		for (let s in d6.subnet6) {
+			if (s.id != null) {
+				info.subnets[sprintf('%d', s.id)] = {
+					subnet: s.subnet || '',
+					interface: s.interface || ''
+				};
+			}
+		}
+	}
+
+	return info;
+}
+
 function parse_csv_line(line) {
 	let fields = [];
 	let cur = '';
@@ -347,6 +446,113 @@ function load_leases_from_csv(base_path, now) {
 	}
 
 	return active;
+}
+
+function csv_field(cols, idx) {
+	if (idx == null || idx < 0 || idx >= length(cols))
+		return '';
+	return cols[idx];
+}
+
+function load_leases6_from_csv(base_path, now) {
+	let files = [ base_path + '.2', base_path + '.1', base_path ];
+	let by_key = {};
+
+	for (let path in files) {
+		let fd = open(path, 'r');
+		if (!fd)
+			continue;
+
+		let header = null;
+		let line;
+		while ((line = fd.read('line')) != null) {
+			line = trim(line, '\r\n');
+			if (!length(line))
+				continue;
+
+			let cols = parse_csv_line(line);
+			if (!header) {
+				if (cols[0] == 'address') {
+					header = {};
+					for (let i = 0; i < length(cols); i++)
+						header[cols[i]] = i;
+					continue;
+				}
+				header = {
+					address: 0, duid: 1, valid_lifetime: 2, expire: 3,
+					subnet_id: 4, pref_lifetime: 5, lease_type: 6, iaid: 7,
+					prefix_len: 8, fqdn_fwd: 9, fqdn_rev: 10, hostname: 11,
+					hwaddr: 12, state: 13, user_context: 14, hwtype: 15,
+					hwaddr_source: 16, pool_id: 17
+				};
+			}
+
+			let addr = csv_field(cols, header.address);
+			if (!addr)
+				continue;
+
+			let iaid = +(csv_field(cols, header.iaid) || 0);
+			let lease_type = +(csv_field(cols, header.lease_type) || 0);
+			let key = sprintf('%s/%x/%d', addr, iaid, lease_type);
+
+			by_key[key] = {
+				address: addr,
+				duid: csv_field(cols, header.duid),
+				hwaddr: csv_field(cols, header.hwaddr),
+				valid_lifetime: +(csv_field(cols, header.valid_lifetime) || 0),
+				expire: +(csv_field(cols, header.expire) || 0),
+				subnet_id: +(csv_field(cols, header.subnet_id) || 0),
+				hostname: csv_field(cols, header.hostname),
+				state: +(csv_field(cols, header.state) || 0),
+				iaid: iaid,
+				lease_type: lease_type,
+				prefix_len: +(csv_field(cols, header.prefix_len) || 0)
+			};
+		}
+		fd.close();
+	}
+
+	let active = [];
+	for (let key, rec in by_key) {
+		if (rec.state != 0)
+			continue;
+		if (rec.valid_lifetime <= 0)
+			continue;
+		let rem = rec.expire - now;
+		if (rem <= 0)
+			continue;
+		push(active, {
+			family: 6,
+			ipaddr: rec.address,
+			macaddr: lc(rec.hwaddr),
+			duid: rec.duid,
+			iaid: sprintf('%x', rec.iaid),
+			subnet_id: rec.subnet_id,
+			hostname: rec.hostname,
+			expires: rem,
+			lease_type: rec.lease_type,
+			prefix_len: rec.prefix_len
+		});
+	}
+
+	return active;
+}
+
+function enrich_and_sort6(leases, cfg) {
+	for (let l in leases) {
+		let sinfo = cfg.subnets[sprintf('%d', l.subnet_id || 0)];
+		l.interface = sinfo?.interface || '';
+		l.subnet = sinfo?.subnet || '';
+	}
+
+	sort(leases, function(a, b) {
+		if ((a.subnet_id || 0) != (b.subnet_id || 0))
+			return (a.subnet_id || 0) - (b.subnet_id || 0);
+		if (a.ipaddr == b.ipaddr)
+			return 0;
+		return (a.ipaddr < b.ipaddr) ? -1 : 1;
+	});
+	return leases;
 }
 
 function enrich_and_sort(leases, cfg) {
@@ -621,6 +827,19 @@ const methods = {
 			return {
 				source: source,
 				dhcp_leases: enrich_and_sort(leases, cfg)
+			};
+		}
+	},
+
+	getDHCP6Leases: {
+		call: function() {
+			let now = time();
+			let cfg = load_kea6_config();
+			let leases = load_leases6_from_csv(cfg.lease_file, now);
+
+			return {
+				source: 'csv',
+				dhcp6_leases: enrich_and_sort6(leases, cfg)
 			};
 		}
 	},

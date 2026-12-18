@@ -3,7 +3,7 @@
 		"description": "Grant read access to Kea DHCP status display",
 		"read": {
 			"ubus": {
-				"luci.kea": [ "getDHCPLeases" ]
+				"luci.kea": [ "getDHCPLeases", "getDHCP6Leases" ]
 			}
 		}
 	},
@@ -12,7 +12,7 @@
 		"description": "Grant access to Kea DHCP static reservations and port bindings management",
 		"read": {
 			"ubus": {
-				"luci.kea": [ "getDHCPLeases", "getReservations", "getPortBindings", "getLeaseSettings" ],
+				"luci.kea": [ "getDHCPLeases", "getDHCP6Leases", "getReservations", "getPortBindings", "getLeaseSettings" ],
 				"luci-rpc": [ "getDHCPLeases", "getHostHints" ],
 				"fingerprint": [ "fingerprint" ]
 			}

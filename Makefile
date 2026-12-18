@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-mod-status-kea
-PKG_VERSION:=1.3.1
+PKG_VERSION:=1.4.0
 PKG_RELEASE:=1
 PKG_LICENSE:=Apache-2.0
 PKG_MAINTAINER:=Spider <spider@spider.vc>
@@ -25,8 +25,8 @@ endef
 
 define Package/luci-mod-status-kea/description
   Replaces the standard LuCI Status DHCP Leases widget (40_dhcp.js) with
-  an ISC Kea DHCPv4 backend (control socket lease4-get-all with automatic
-  memfile CSV fallback) while preserving odhcpd DHCPv6 leases.
+  an ISC Kea DHCPv4/DHCPv6 backend (control socket lease4-get-all with
+  automatic memfile CSV fallback) while preserving odhcpd DHCPv6 fallback.
 endef
 
 define Build/Compile
